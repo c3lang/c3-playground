@@ -3504,6 +3504,8 @@ fn void Editor.dispatch_command(&self, EditorCommand cmd, LayoutMetrics* lm, flo
 module c3ed::gfxx;
 import std, raylib6, c3ed::config;
 
+$featdef FAST;
+
 // --- Fast Window Initialization Stubs for Linux/POSIX ---
 // Bypasses GLFW's slow `/dev/input/event*` joystick probing on startup
 fn bool _glfwInitJoysticksLinux() @cname("_glfwInitJoysticksLinux") @export @feat(!WASM & FAST) => true;

@@ -7,19 +7,8 @@ export function registerEditorCommands(monacoInstance) {
 	monacoInstance.editor.registerCommand('c3.openStdlibDoc', (_accessor, uid) => openStdlibDoc(uid || ''));
 }
 
-let isNavigating = false;
-
-window.addEventListener('keydown', (e) => {
-	if (e.key === 'F12' || e.keyCode === 123) {
-		isNavigating = true;
-		setTimeout(() => { isNavigating = false; }, 400);
-	}
-}, true);
-
-window.addEventListener('mousedown', () => {
-	isNavigating = true;
-	setTimeout(() => { isNavigating = false; }, 400);
-}, true);
+// Stdlib definitions resolve to c3doc:/<uid>; Monaco hands those to this opener on navigation.
+const STDLIB_DOC_SCHEME = 'c3doc';
 
 export function setupMonacoC3(monaco) {
 	monaco.languages.register({ id: 'c3' });
@@ -199,6 +188,14 @@ export function setupMonacoC3(monaco) {
 		}
 	});
 
+	monaco.editor.registerEditorOpener({
+		openCodeEditor(_source, resource) {
+			if (resource.scheme !== STDLIB_DOC_SCHEME) return false;
+			openStdlibDoc(resource.path.slice(1));
+			return true;
+		}
+	});
+
 	monaco.languages.registerDefinitionProvider('c3', {
 		provideDefinition: (model, position) => {
 			const fullId = getFullIdentifierAt(model, position);
@@ -227,13 +224,13 @@ export function setupMonacoC3(monaco) {
 				};
 			}
 
-			// 3. Fallback to opening stdlib docs modal (or website if not yet cached)
-			if (isNavigating) {
-				isNavigating = false;
-				const stdSym = matches.find(s => s.file && !s.file.includes('main.c3'));
-				if (stdSym) {
-					openStdlibDoc(stdSym.uid);
-				}
+			// 3. Stdlib symbol: opened in the docs modal (or website if not yet cached) by the editor opener
+			const stdSym = matches.find(s => s.file && !s.file.includes('main.c3'));
+			if (stdSym) {
+				return {
+					uri: monaco.Uri.from({ scheme: STDLIB_DOC_SCHEME, path: '/' + stdSym.uid }),
+					range: new monaco.Range(1, 1, 1, 1)
+				};
 			}
 			return null;
 		}

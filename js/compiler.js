@@ -15,12 +15,10 @@ let docDbSymbols = [];
 let docgenTimeout = null;
 
 let stdlibDocHtml = null; // cached docs.html HTML string, populated once on startup
+let stdlibDocgenStarted = false;
 
-// Persistent worker kept alive after docgen_html completes to handle read_file requests.
-let _stdlibWorker = null;
-let _stdlibWorkerReady = false;
-const _stdlibFileCallbacks = new Map(); // path -> Array<(content, error) => void>
-const _pendingFileReads = []; // Array<{ path: string, callback: (content, error) => void }>
+// VFS path -> { start, end } byte range inside c3cDataBuffer, from c3c.js's loadPackage() metadata.
+let c3cDataFiles = null;
 
 export function getDocDbSymbols() {
 	return docDbSymbols;
@@ -43,7 +41,7 @@ export async function preloadCompilerAssets(onStatusChange) {
 
 	const jsPromise = fetch(new URL('../build/c3c.js', import.meta.url))
 		.then(r => { if (!r.ok) throw new Error('Failed to fetch c3c.js'); return r.text(); })
-		.then(t => { c3cJsText = t; });
+		.then(t => { c3cJsText = t; c3cDataFiles = parseDataPackageIndex(t); });
 
 	const dataPromise = fetch(new URL('../build/c3c.data', import.meta.url))
 		.then(r => { if (!r.ok) throw new Error('Failed to fetch c3c.data'); return r.arrayBuffer(); })
@@ -60,13 +58,33 @@ export async function preloadCompilerAssets(onStatusChange) {
 	await Promise.all([wasmPromise, jsPromise, dataPromise, workerPromise, patchPromise]);
 }
 
+// Emscripten's file packager embeds the c3c.data file index in c3c.js as
+// loadPackage({"files": [{"filename", "start", "end"}, ...], ...}).
+function parseDataPackageIndex(jsText) {
+	const m = jsText.match(/loadPackage\((\{"files":.*?\})\);/);
+	if (!m) throw new Error('c3c.js has no loadPackage() file index');
+	const files = new Map();
+	for (const f of JSON.parse(m[1]).files) files.set(f.filename, { start: f.start, end: f.end });
+	return files;
+}
+
+function terminateActiveTask() {
+	activeWorker.terminate();
+	isAnyCompilerTaskRunning = false;
+	activeWorker = null;
+	activeTaskType = null;
+}
+
+// Stop a running compile; its callback receives nothing further.
+export function cancelCompile() {
+	if (activeWorker && activeTaskType === "compile") terminateActiveTask();
+}
+
 export function executeCompilerTask(taskType, sourceCode, onMessageCallback, extraFlags = '', setStatusCallback, assets = []) {
 	if (isAnyCompilerTaskRunning) {
-		if (activeWorker && (activeTaskType === "docgen" || activeTaskType === "version")) {
-			activeWorker.terminate();
-			isAnyCompilerTaskRunning = false;
-			activeWorker = null;
-			activeTaskType = null;
+		// Background tasks yield to anything; a new compile replaces a running one.
+		if (activeWorker && (activeTaskType === "docgen" || activeTaskType === "version" || taskType === "compile")) {
+			terminateActiveTask();
 		} else {
 			return;
 		}
@@ -86,7 +104,6 @@ export function executeCompilerTask(taskType, sourceCode, onMessageCallback, ext
 
 	const tempWorker = new Worker(compilerWorkerBlobUrl);
 	activeWorker = tempWorker;
-	let initComplete = false;
 
 	tempWorker.onerror = (err) => {
 		tempWorker.terminate();
@@ -96,14 +113,13 @@ export function executeCompilerTask(taskType, sourceCode, onMessageCallback, ext
 		if (taskType === "compile" && setStatusCallback) {
 			setStatusCallback("Compiler Ready", "ready");
 		}
-		onMessageCallback({ type: `${taskType}_failed`, error: err.message || 'Worker crash' }, tempWorker);
+		onMessageCallback({ type: 'failed', error: `Compiler worker crashed: ${err.message || 'unknown error'}` }, tempWorker);
 	};
 
 	tempWorker.onmessage = (e) => {
 		const msg = e.data;
 
 		if (msg.type === "ready") {
-			initComplete = true;
 			tempWorker.postMessage({
 				type: taskType,
 				source: sourceCode,
@@ -130,19 +146,6 @@ export function executeCompilerTask(taskType, sourceCode, onMessageCallback, ext
 		onMessageCallback(msg, tempWorker);
 	};
 
-	setTimeout(() => {
-		if (!initComplete) {
-			tempWorker.terminate();
-			isAnyCompilerTaskRunning = false;
-			activeWorker = null;
-			activeTaskType = null;
-			if (taskType === "compile" && setStatusCallback) {
-				setStatusCallback("Compiler Ready", "ready");
-			}
-			onMessageCallback({ type: `${taskType}_failed`, error: 'Timeout' }, tempWorker);
-		}
-	}, 5000);
-
 	tempWorker.postMessage({
 		type: "init_module",
 		wasmModule: compiledCompilerModule,
@@ -159,42 +162,10 @@ export function queryCompilerVersion(onVersionLoaded) {
 	});
 }
 
-function flushPendingFileReads() {
-	while (_pendingFileReads.length > 0) {
-		const req = _pendingFileReads.shift();
-		dispatchReadFile(req.path, req.callback);
-	}
-}
-
-function dispatchReadFile(path, callback) {
-	let list = _stdlibFileCallbacks.get(path);
-	if (!list) {
-		list = [];
-		_stdlibFileCallbacks.set(path, list);
-	}
-	list.push(callback);
-	_stdlibWorker.postMessage({ type: 'read_file', path });
-}
-
-function failAllFileReads(errorMsg) {
-	for (const req of _pendingFileReads) {
-		try { req.callback(null, errorMsg); } catch (_) {}
-	}
-	_pendingFileReads.length = 0;
-
-	for (const [path, callbacks] of _stdlibFileCallbacks.entries()) {
-		for (const cb of callbacks) {
-			try { cb(null, errorMsg); } catch (_) {}
-		}
-	}
-	_stdlibFileCallbacks.clear();
-}
-
-// Run c3c docgen (HTML output) in a background worker and cache the result.
-// The worker is kept alive after docgen_html completes to handle on-demand read_file requests.
-// Subsequent calls are no-ops if the worker is already running or the HTML is already cached.
+// Run c3c docgen (HTML output) once in a background worker and cache the result.
 export function triggerStdlibDocgenHtml() {
-	if (stdlibDocHtml || _stdlibWorker) return;
+	if (stdlibDocgenStarted) return;
+	stdlibDocgenStarted = true;
 
 	// Reuse the same blob URL as regular compiler tasks
 	if (!compilerWorkerBlobUrl) {
@@ -202,37 +173,28 @@ export function triggerStdlibDocgenHtml() {
 		compilerWorkerBlobUrl = URL.createObjectURL(blob);
 	}
 
-	_stdlibWorker = new Worker(compilerWorkerBlobUrl);
+	const worker = new Worker(compilerWorkerBlobUrl);
 
-	_stdlibWorker.onerror = (err) => {
+	worker.onerror = (err) => {
 		console.error('[StdlibWorker] Error:', err);
-		_stdlibWorkerReady = false;
-		failAllFileReads('Stdlib worker failed');
+		worker.terminate();
 	};
 
-	_stdlibWorker.onmessage = (e) => {
+	worker.onmessage = (e) => {
 		const msg = e.data;
 		if (msg.type === 'ready') {
-			_stdlibWorkerReady = true;
-			_stdlibWorker.postMessage({ type: 'docgen_html', source: '' });
-			flushPendingFileReads();
+			worker.postMessage({ type: 'docgen_html', source: '' });
 		} else if (msg.type === 'docgen_html_ready') {
 			stdlibDocHtml = msg.html;
 			console.log(`[Compiler] stdlib docs.html cached (${(stdlibDocHtml.length / 1024).toFixed(0)} KB)`);
+			worker.terminate();
 		} else if (msg.type === 'docgen_html_failed') {
 			console.warn('[Compiler] stdlib docgen failed - go-to-def will fall back to website');
-		} else if (msg.type === 'file_content') {
-			const callbacks = _stdlibFileCallbacks.get(msg.path);
-			if (callbacks && callbacks.length > 0) {
-				_stdlibFileCallbacks.delete(msg.path);
-				for (const cb of callbacks) {
-					try { cb(msg.content, msg.error); } catch (err) { console.error(err); }
-				}
-			}
+			worker.terminate();
 		}
 	};
 
-	_stdlibWorker.postMessage({
+	worker.postMessage({
 		type: 'init_module',
 		wasmModule: compiledCompilerModule,
 		c3cJs: c3cJsText,
@@ -240,17 +202,15 @@ export function triggerStdlibDocgenHtml() {
 	});
 }
 
-// Read a stdlib source file from the persistent worker's Emscripten VFS.
-// Automatically triggers worker startup and queues request if worker runtime is initializing.
+// Read a stdlib source file straight from c3c.data.
 export function readStdlibFile(path, callback) {
-	if (!_stdlibWorker) {
-		triggerStdlibDocgenHtml();
-	}
-	if (!_stdlibWorkerReady) {
-		_pendingFileReads.push({ path, callback });
+	const range = c3cDataFiles.get(path);
+	if (!range) {
+		callback(null, `No such file in c3c.data: ${path}`);
 		return;
 	}
-	dispatchReadFile(path, callback);
+	const bytes = new Uint8Array(c3cDataBuffer, range.start, range.end - range.start);
+	callback(new TextDecoder().decode(bytes), null);
 }
 
 // Open the cached stdlib docs modal anchored to the given symbol UID.

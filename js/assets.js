@@ -43,8 +43,9 @@ export function parseAssetDirectives(sourceCode) {
 
 /**
  * Fetches all requested assets in parallel and caches them in memory.
+ * Aborting `signal` cancels the downloads; nothing partial is cached.
  */
-export async function fetchAssets(assets, onProgress) {
+export async function fetchAssets(assets, onProgress, signal) {
 	if (!assets || assets.length === 0) return [];
 
 	return Promise.all(assets.map(async ({ url, path }, index) => {
@@ -56,7 +57,7 @@ export async function fetchAssets(assets, onProgress) {
 			onProgress(`Downloading asset (${index + 1}/${assets.length}): ${path}`);
 		}
 
-		const res = await fetch(url);
+		const res = await fetch(url, { signal });
 		if (!res.ok) {
 			throw new Error(`Failed to download asset "${path}" from ${url} (${res.status} ${res.statusText})`);
 		}
@@ -75,26 +76,8 @@ export function writeVfsFile(fs, filePath, data) {
 	if (!fs || !filePath || !data) return;
 	const cleanPath = filePath.replace(/\\/g, '/');
 	const normalizedPath = cleanPath.startsWith('/') ? cleanPath : '/' + cleanPath;
-	const parts = normalizedPath.split('/').filter(Boolean);
-	parts.pop(); // Remove filename, keep directories
-
-	let cur = '';
-	for (const p of parts) {
-		cur += '/' + p;
-		try {
-			if (fs.analyzePath) {
-				if (!fs.analyzePath(cur).exists) {
-					fs.mkdir(cur);
-				}
-			} else {
-				fs.mkdir(cur);
-			}
-		} catch (_) {}
-	}
-
-	try {
-		fs.unlink(normalizedPath);
-	} catch (_) {}
+	const dir = normalizedPath.slice(0, normalizedPath.lastIndexOf('/'));
+	if (dir) fs.mkdirTree(dir);
 
 	const u8 = data instanceof Uint8Array ? data : new Uint8Array(data);
 	fs.writeFile(normalizedPath, u8);

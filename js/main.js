@@ -6,6 +6,7 @@ import {
 	executeCompilerTask,
 	queryCompilerVersion,
 	queueDocgenUpdate,
+	cancelCompile,
 	triggerStdlibDocgenHtml,
 	readStdlibFile,
 	openStdlibDoc,
@@ -13,6 +14,7 @@ import {
 } from './compiler.js';
 import { getSharedCode, createShareLink } from './share.js';
 import { parseAssetDirectives, fetchAssets, writeVfsFile } from './assets.js';
+import { createProgramIframe, destroyProgramIframe, focusProgramCanvas } from './program-iframe.js';
 
 // DOM Elements
 const outputEl = document.getElementById("output");
@@ -36,6 +38,9 @@ const canvasContainer = document.getElementById("canvasContainer");
 let editor = null;
 let rawConsoleOutput = "";
 let currentExample = null;
+let compilerReady = false;
+// The current run: asset downloads, compile, and the program it starts.
+let currentRun = null;
 
 export function hasOptimizationFlag(flagsStr) {
 	if (!flagsStr || !flagsStr.trim()) return false;
@@ -190,28 +195,6 @@ function formatConsoleOutput(text) {
 	return escaped;
 }
 
-// Global Audio Context Tracker to ensure audio never lingers across switches
-const activeAudioContexts = new Set();
-const OrigAudioContext = window.AudioContext || window.webkitAudioContext;
-if (OrigAudioContext && !window.__c3AudioTracked) {
-	window.__c3AudioTracked = true;
-	const PatchedAudioContext = function(...args) {
-		const ctx = new OrigAudioContext(...args);
-		activeAudioContexts.add(ctx);
-		const origClose = ctx.close;
-		ctx.close = function() {
-			activeAudioContexts.delete(ctx);
-			return origClose.apply(this, arguments);
-		};
-		return ctx;
-	};
-	PatchedAudioContext.prototype = OrigAudioContext.prototype;
-	window.AudioContext = PatchedAudioContext;
-	if (window.webkitAudioContext) window.webkitAudioContext = PatchedAudioContext;
-}
-
-let currentEmscriptenInstance = null;
-
 function setStatus(text, stateClass) {
 	if (stateClass === "ready") {
 		compileBtn.disabled = false;
@@ -224,70 +207,16 @@ function setStatus(text, stateClass) {
 	}
 }
 
-function resumeAudioIfSuspended() {
-	for (const ctx of activeAudioContexts) {
-		if (ctx && ctx.state === "suspended") {
-			ctx.resume().catch(() => {});
-		}
-	}
-	if (window.miniaudio && window.miniaudio.devices) {
-		for (const dev of window.miniaudio.devices) {
-			if (dev && dev.context && dev.context.state === "suspended") {
-				dev.context.resume().catch(() => {});
-			}
-		}
-	}
-}
-
+// Stop the current run at whatever stage it is in.
 function stopExecution() {
-	const container = document.getElementById("canvasContainer");
-	if (container) container.style.display = "none";
-
-	// 1. Cancel running Emscripten main loop / animation frame
-	const canvas = document.getElementById("canvas");
-	canvas?.getContext("webgl2")?.getExtension("WEBGL_lose_context")?.loseContext();
-
-	if (currentEmscriptenInstance) {
-		try {
-			if (typeof currentEmscriptenInstance.cancelMainLoop === "function") {
-				currentEmscriptenInstance.cancelMainLoop();
-			} else if (typeof currentEmscriptenInstance._emscripten_cancel_main_loop === "function") {
-				currentEmscriptenInstance._emscripten_cancel_main_loop();
-			} else if (currentEmscriptenInstance.Browser && currentEmscriptenInstance.Browser.mainLoop) {
-				currentEmscriptenInstance.Browser.mainLoop.pause();
-				currentEmscriptenInstance.Browser.mainLoop.func = null;
-			}
-		} catch (e) {}
-		currentEmscriptenInstance = null;
+	if (currentRun) {
+		currentRun.abort();
+		currentRun = null;
+		cancelCompile();
+		if (compilerReady) setStatus("Compiler Ready", "ready");
 	}
-
-	// 2. Close all active Web Audio contexts
-	for (const ctx of activeAudioContexts) {
-		try {
-			if (ctx && ctx.state !== "closed") {
-				ctx.close().catch(() => {});
-			}
-		} catch (e) {}
-	}
-	activeAudioContexts.clear();
-
-	// 3. Miniaudio device cleanup
-	if (window.miniaudio && window.miniaudio.devices) {
-		for (const dev of window.miniaudio.devices) {
-			if (dev) {
-				if (dev.node) {
-					try { dev.node.disconnect(); } catch (e) {}
-					dev.node.onaudioprocess = null;
-				}
-				if (dev.context && dev.context.state !== "closed") {
-					try { dev.context.close().catch(() => {}); } catch (e) {}
-				}
-			}
-		}
-		window.miniaudio.devices = [];
-	}
-
-	getFreshCanvas();
+	canvasContainer.style.display = "none";
+	destroyProgramIframe();
 }
 
 // Extra Flags & Settings Popover
@@ -315,29 +244,6 @@ document.onclick = (e) => {
 	}
 };
 
-export function fitCanvasToContainer() {
-	const wrapper = document.querySelector(".canvas-wrapper") || document.getElementById("canvasContainer");
-	const canvas = document.getElementById("canvas");
-	if (!wrapper || !canvas || !canvas.width || !canvas.height) return;
-
-	const wrapW = wrapper.clientWidth;
-	const wrapH = wrapper.clientHeight;
-	if (wrapW <= 0 || wrapH <= 0) return;
-
-	const scale = Math.min(wrapW / canvas.width, wrapH / canvas.height);
-	const targetW = Math.max(1, Math.floor(canvas.width * scale));
-	const targetH = Math.max(1, Math.floor(canvas.height * scale));
-
-	canvas.style.width = targetW + "px";
-	canvas.style.height = targetH + "px";
-}
-
-globalThis.fitCanvasToContainer = fitCanvasToContainer;
-
-const canvasResizeObserver = new ResizeObserver(() => {
-	fitCanvasToContainer();
-});
-
 if (canvasFullscreenBtn) {
 	canvasFullscreenBtn.onclick = () => {
 		if (!document.fullscreenElement) {
@@ -346,18 +252,9 @@ if (canvasFullscreenBtn) {
 			document.exitFullscreen();
 		}
 		canvasFullscreenBtn.blur();
-		const canvasEl = document.getElementById("canvas");
-		if (canvasEl) {
-			try { canvasEl.focus(); } catch (e) {}
-		}
+		focusProgramCanvas();
 	};
 }
-
-document.addEventListener("fullscreenchange", () => {
-	setTimeout(fitCanvasToContainer, 50);
-});
-
-window.addEventListener('click', resumeAudioIfSuspended, { passive: true });
 
 // Monaco Initialization
 require.config({ paths: { vs: 'https://cdn.jsdelivr.net/npm/monaco-editor@0.56.0/min/vs' } });
@@ -473,11 +370,14 @@ require(['vs/editor/editor.main'], async () => {
 	editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, saveCodeToDisk);
 
 	// 5. Fetch example, update URL query & auto-compile and run immediately
+	let exampleSelection = 0;
 	exampleSelect.onchange = async () => {
 		if (!exampleSelect.value) return;
 		clearConsole();
 		const selectedFile = exampleSelect.value;
+		const selection = ++exampleSelection;
 		const code = await fetchExampleCode(selectedFile);
+		if (selection !== exampleSelection) return; // a later selection won
 		editor.setValue(code);
 		editor.setScrollPosition({ scrollTop: 0, scrollLeft: 0 });
 		editor.setPosition({ lineNumber: 1, column: 1 });
@@ -495,20 +395,18 @@ require(['vs/editor/editor.main'], async () => {
 			history.replaceState(null, null, newUrl.toString());
 		}
 
-		// Auto-compile and run the selected example
-		if (!compileBtn.disabled) {
-			compileBtn.click();
-		}
+		// Auto-compile and run the selected example, replacing any run in progress
+		if (compilerReady) runCode();
 
 		// Return focus to the editor so the user can read/edit immediately
 		editor.focus();
 	};
 
 // 6. Compiler Pipeline Execution Handler
-	compileBtn.onclick = async () => {
+	async function runCode() {
 		stopExecution();
-		resumeAudioIfSuspended();
 		clearConsole();
+		const run = currentRun = new AbortController();
 
 		const codeValue = editor.getValue();
 		const assetDirectives = parseAssetDirectives(codeValue);
@@ -521,9 +419,10 @@ require(['vs/editor/editor.main'], async () => {
 				fetchedAssets = await fetchAssets(assetDirectives, (msg) => {
 					setStatus(msg, "compiling");
 					appendConsole(`[Assets] ${msg}\n`);
-				});
+				}, run.signal);
 				appendConsole(`[Assets] All assets loaded successfully.\n`);
 			} catch (assetErr) {
+				if (run.signal.aborted) return;
 				setStatus("Compiler Ready", "ready");
 				appendConsole(`\n[Asset Error] ${assetErr.message}\n`, true);
 				return;
@@ -542,6 +441,7 @@ require(['vs/editor/editor.main'], async () => {
 				appendConsole(msg.text, true);
 			} else if (msg.type === "compiled") {
 				appendConsole(`\n[WASM Linked: ${msg.wasm.byteLength} bytes]\n`);
+				if (run.signal.aborted) return;
 				await runEmscriptenProgram(msg.wasm, fetchedAssets);
 				const markers = parseCompilerErrors(compileStderrBuffer.join('\n'), editor.getModel(), monaco);
 				monaco.editor.setModelMarkers(editor.getModel(), "c3", markers);
@@ -551,13 +451,14 @@ require(['vs/editor/editor.main'], async () => {
 				monaco.editor.setModelMarkers(editor.getModel(), "c3", markers);
 			}
 		}, effectiveFlags, setStatus, fetchedAssets);
-	};
+	}
+	compileBtn.onclick = runCode;
 
 	try {
 		await preloadCompilerAssets(setStatus);
 		queryCompilerVersion(vText => { statusTooltipEl.textContent = vText; });
+		compilerReady = true;
 		setStatus("Compiler Ready", "ready");
-		compileBtn.disabled = false;
 		if (!shared || shared.type !== 'example' || !matchedExampleFile) {
 			outputEl.textContent = `C3 WebAssembly Playground\n100% client-side: compilation and execution run entirely in your browser.\n\nPress Compile & Run (${isMac ? "Cmd+Enter" : "Ctrl+Enter"}) to execute.\n`;
 		}
@@ -638,58 +539,24 @@ window.addEventListener('open-stdlib-doc', (e) => {
 });
 
 
-function getFreshCanvas() {
-	const container = document.getElementById("canvasContainer");
-	let wrapper = document.querySelector(".canvas-wrapper");
-	if (!wrapper && container) {
-		wrapper = document.createElement("div");
-		wrapper.className = "canvas-wrapper";
-		container.appendChild(wrapper);
-	}
-	const oldCanvas = document.getElementById("canvas");
-	const newCanvas = document.createElement("canvas");
-	newCanvas.id = "canvas";
-	newCanvas.tabIndex = 0;
-	newCanvas.addEventListener("mousedown", () => newCanvas.focus());
-	newCanvas.addEventListener("contextmenu", (e) => e.preventDefault());
-
-	if (oldCanvas && oldCanvas.parentNode) {
-		oldCanvas.parentNode.replaceChild(newCanvas, oldCanvas);
-	} else if (wrapper) {
-		wrapper.appendChild(newCanvas);
-	}
-
-	if (document.pointerLockElement) {
-		try { document.exitPointerLock(); } catch (_) {}
-	}
-
-	if (wrapper) {
-		canvasResizeObserver.disconnect();
-		canvasResizeObserver.observe(wrapper);
-	}
-	return newCanvas;
-}
-
 async function runEmscriptenProgram(wasmBuffer, assets = []) {
-	const runtimeFn = window.C3EmscriptenRuntime;
+	const iframe = await createProgramIframe(canvasContainer.querySelector(".canvas-wrapper"));
+	if (!iframe) return; // superseded by a newer run or a stop while loading
+	const runtimeFn = iframe.contentWindow.C3EmscriptenRuntime;
 	if (!runtimeFn) {
 		appendConsole("\n[Error] C3EmscriptenRuntime not found.\n");
 		return;
 	}
 
 	try {
-		const canvasEl = getFreshCanvas();
-
 		const instance = await runtimeFn({
 			wasmBinary: wasmBuffer,
-			canvas: canvasEl,
+			canvas: iframe.contentWindow.document.getElementById("canvas"),
 			print: (t) => appendConsole(t + "\n"),
 			printErr: (t) => appendConsole(t + "\n", true),
 			onExit: (code) => appendConsole(`\nProgram exited with code: ${code}\n`),
 			noInitialRun: true
 		});
-
-		currentEmscriptenInstance = instance;
 
 		// Mount/write assets into the Emscripten runtime VFS
 		if (assets && assets.length > 0) {

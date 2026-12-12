@@ -41,26 +41,8 @@ function writeVfsFile(fs, filePath, data) {
 	if (!fs || !filePath || !data) return;
 	const cleanPath = filePath.replace(/\\/g, '/');
 	const normalizedPath = cleanPath.startsWith('/') ? cleanPath : '/' + cleanPath;
-	const parts = normalizedPath.split('/').filter(Boolean);
-	parts.pop();
-
-	let cur = '';
-	for (const p of parts) {
-		cur += '/' + p;
-		try {
-			if (fs.analyzePath) {
-				if (!fs.analyzePath(cur).exists) {
-					fs.mkdir(cur);
-				}
-			} else {
-				fs.mkdir(cur);
-			}
-		} catch (_) {}
-	}
-
-	try {
-		fs.unlink(normalizedPath);
-	} catch (_) {}
+	const dir = normalizedPath.slice(0, normalizedPath.lastIndexOf('/'));
+	if (dir) fs.mkdirTree(dir);
 
 	const u8 = data instanceof Uint8Array ? data : new Uint8Array(data);
 	fs.writeFile(normalizedPath, u8);
@@ -165,8 +147,11 @@ if (targetFile) {
 
 		const exitCode = Module.callMain(args);
 
-		if (exitCode === 0 && Module.FS.analyzePath('/tmp/test.wasm').exists) {
-			const wasmSize = Module.FS.stat('/tmp/test.wasm').size;
+		let wasmSize = null;
+		if (exitCode === 0) {
+			try { wasmSize = Module.FS.stat('/tmp/test.wasm').size; } catch (_) { /* no output file: reported as failure below */ }
+		}
+		if (wasmSize !== null) {
 			console.log(`[PASS] ${targetFile} (WASM size: ${wasmSize} bytes)`);
 			process.exit(0);
 		} else {

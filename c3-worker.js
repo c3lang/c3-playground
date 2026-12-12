@@ -314,21 +314,6 @@ self.onmessage = function (e) {
 		return;
 	}
 
-	// On-demand source file read from the Emscripten VFS (used by the persistent stdlib worker).
-	if (msg.type === 'read_file') {
-		if (!runtimeReady) {
-			postMessage({ type: 'file_content', path: msg.path, content: null, error: 'Not ready' });
-			return;
-		}
-		try {
-			const content = Module.FS.readFile(msg.path, { encoding: 'utf8' });
-			postMessage({ type: 'file_content', path: msg.path, content });
-		} catch (e) {
-			postMessage({ type: 'file_content', path: msg.path, content: null, error: e.message });
-		}
-		return;
-	}
-
 	if (msg.type !== 'compile') return;
 
 	if (!runtimeReady) {
@@ -440,26 +425,8 @@ function writeVfsFile(fs, filePath, data) {
 	if (!fs || !filePath || !data) return;
 	const cleanPath = filePath.replace(/\\/g, '/');
 	const normalizedPath = cleanPath.startsWith('/') ? cleanPath : '/' + cleanPath;
-	const parts = normalizedPath.split('/').filter(Boolean);
-	parts.pop();
-
-	let cur = '';
-	for (const p of parts) {
-		cur += '/' + p;
-		try {
-			if (fs.analyzePath) {
-				if (!fs.analyzePath(cur).exists) {
-					fs.mkdir(cur);
-				}
-			} else {
-				fs.mkdir(cur);
-			}
-		} catch (_) {}
-	}
-
-	try {
-		fs.unlink(normalizedPath);
-	} catch (_) {}
+	const dir = normalizedPath.slice(0, normalizedPath.lastIndexOf('/'));
+	if (dir) fs.mkdirTree(dir);
 
 	const u8 = data instanceof Uint8Array ? data : new Uint8Array(data);
 	fs.writeFile(normalizedPath, u8);

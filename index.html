@@ -431,15 +431,11 @@
 			overflow: hidden;
 		}
 
-		#canvas {
-			background: #000;
-			border: 1px solid var(--border);
-			image-rendering: auto;
+		.program-iframe {
 			display: block;
-			box-sizing: border-box;
-			outline: none;
-			user-select: none;
-			-webkit-user-select: none;
+			width: 100%;
+			height: 100%;
+			border: 0;
 		}
 
 		.canvas-fullscreen-btn {
@@ -712,17 +708,14 @@
 						</path>
 					</svg>
 				</button>
-				<div class="canvas-wrapper">
-					<canvas id="canvas" tabindex="0" oncontextmenu="event.preventDefault(); return false;"></canvas>
-				</div>
+				<div class="canvas-wrapper"></div>
 			</div>
 			<pre id="output"></pre>
 		</div>
 	</main>
 
 	<script>
-		// A cached index.html can reference a build folder removed by a newer deploy.
-		// Keyed by build folder: at most one reload per folder per tab.
+		// Reload once if this cached page points to a build folder that no longer exists.
 		function c3StaleReload(src) {
 			var folder = src.replace(/\/(build|js)\/[^\/]*$/, '');
 			if (sessionStorage.getItem('c3StaleReload') === folder) return;
@@ -730,7 +723,6 @@
 			location.reload();
 		}
 	</script>
-	<script src="build/emscripten_runtime.js" onerror="c3StaleReload(this.src)"></script>
 	<script src="https://cdn.jsdelivr.net/npm/monaco-editor@0.56.0/min/vs/loader.js"></script>
 	<script type="module" src="js/main.js" onerror="c3StaleReload(this.src)"></script>
 	<!-- Stdlib Docs Modal -->

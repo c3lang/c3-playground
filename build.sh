@@ -176,11 +176,7 @@ var _emscripten_asm_const_double = function(code, sigPtr, argbuf) {
   return Number(runDynamicEmAsm(code, sigPtr, argbuf));
 };
 var _SetCanvasIdJs = function(out, outSize) {
-  var container = document.getElementById("canvasContainer");
-  if (container) container.style.display = "block";
-  if (typeof globalThis.fitCanvasToContainer === "function") {
-    globalThis.fitCanvasToContainer();
-  }
+  globalThis.c3ShowCanvas();
   var canvasId = "#" + ((Module.canvas && Module.canvas.id) ? Module.canvas.id : "canvas");
   stringToUTF8(canvasId, out, outSize);
 };
@@ -365,7 +361,7 @@ assert n6 == 1, f"Failed to patch _emscripten_set_resize_callback_on_thread: mat
 # 7. Support InitWindow(0, 0) / monitor resolution by resolving 0 width/height to container or screen size in glfwCreateWindow
 create_window_pattern = r'if \(width <= 0 \|\| height <= 0\) return 0;'
 create_window_replacement = """if (width <= 0 || height <= 0) {
-          var wrapper = document.querySelector(".canvas-wrapper") || document.getElementById("canvasContainer");
+          var wrapper = document.querySelector(".canvas-wrapper");
           var w = (wrapper && wrapper.clientWidth > 0) ? wrapper.clientWidth : (typeof screen !== "undefined" && screen.width > 0 ? screen.width : 800);
           var h = (wrapper && wrapper.clientHeight > 0) ? wrapper.clientHeight : (typeof screen !== "undefined" && screen.height > 0 ? screen.height : 450);
           if (width <= 0) width = w;
@@ -376,7 +372,7 @@ assert n7 == 1, f"Failed to patch createWindow: matched {n7}, expected 1"
 
 # 8. Patch _glfwGetVideoMode to return container / screen resolution
 video_mode_replacement = """var _glfwGetVideoMode = (monitor) => {
-      var wrapper = document.querySelector(".canvas-wrapper") || document.getElementById("canvasContainer");
+      var wrapper = document.querySelector(".canvas-wrapper");
       var w = (wrapper && wrapper.clientWidth > 0) ? wrapper.clientWidth : (typeof screen !== "undefined" && screen.width > 0 ? screen.width : 800);
       var h = (wrapper && wrapper.clientHeight > 0) ? wrapper.clientHeight : (typeof screen !== "undefined" && screen.height > 0 ? screen.height : 450);
       GLFW.videoMode ||= _malloc(24);
@@ -415,8 +411,7 @@ with open(out_path, "w") as f:
 PY_EOF
 
 # 4. Assemble Deployment Directory (dist/)
-#    Everything except index.html goes into dist/<content-hash>/, so a deploy
-#    never mixes files from different builds through the browser HTTP cache.
+#    Everything but index.html goes in dist/<content-hash>/: new URLs per build.
 echo "Assembling deployment folder inside: ${DIST_DIR}..."
 rm -rf "${DIST_DIR}"
 STAGE_DIR="${DIST_DIR}/_stage"
@@ -431,11 +426,9 @@ cp "${BUILD_DIR}/c3c.js" "${BUILD_DIR}/c3c.data" "${BUILD_DIR}/c3c.wasm" \
 BUILD_ID="$(cd "${STAGE_DIR}" && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-12)"
 mv "${STAGE_DIR}" "${DIST_DIR}/${BUILD_ID}"
 
-sed -e "s|src=\"build/emscripten_runtime.js\"|src=\"${BUILD_ID}/build/emscripten_runtime.js\"|" \
-    -e "s|src=\"js/main.js\"|src=\"${BUILD_ID}/js/main.js\"|" \
+sed -e "s|src=\"js/main.js\"|src=\"${BUILD_ID}/js/main.js\"|" \
     "${SCRIPT_DIR}/index.html" > "${DIST_DIR}/index.html"
 grep -q "${BUILD_ID}/js/main.js" "${DIST_DIR}/index.html"
-grep -q "${BUILD_ID}/build/emscripten_runtime.js" "${DIST_DIR}/index.html"
 
 cp "${SCRIPT_DIR}/favicon.svg" "${SCRIPT_DIR}/preview.png" "${SCRIPT_DIR}/apple-touch-icon.png" "${DIST_DIR}/"
 
