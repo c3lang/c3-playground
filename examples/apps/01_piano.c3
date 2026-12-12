@@ -1165,7 +1165,7 @@ fn void Visualizer.render(&self, Canvas* canvas, float dt)
 			continue;
 		}
 
-		float p_ratio = easing::quad_out(p.life, 0.0f, 1.0f, p.max_life);
+		float p_ratio = ease::quad_out(p.life / p.max_life);
 		int p_size    = p_ratio > 0.5f ? 2 : 1;
 		canvas.draw_rect({ (int)p.pos.x, (int)p.pos.y }, { p_size, p_size }, p.color);
 	}

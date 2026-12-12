@@ -558,17 +558,8 @@ async function runEmscriptenProgram(wasmBuffer, assets = []) {
 			noInitialRun: true
 		});
 
-		// Mount/write assets into the Emscripten runtime VFS
-		if (assets && assets.length > 0) {
-			const fs = instance.FS || (instance.wasmExports && instance.wasmExports.FS);
-			if (!fs) {
-				console.error("[Runtime] FS not found on Emscripten instance!", instance);
-				appendConsole("\n[Runtime Error] Virtual File System (FS) is not available on runtime instance.\n", true);
-			} else {
-				for (const asset of assets) {
-					writeVfsFile(fs, asset.path, asset.data);
-				}
-			}
+		for (const asset of assets) {
+			writeVfsFile(instance.FS, asset.path, asset.data);
 		}
 
 		const mainFn = instance.wasmExports?.main || instance.wasmExports?.['__main_argc_argv'];

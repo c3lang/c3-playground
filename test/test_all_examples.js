@@ -153,6 +153,10 @@ if (targetFile) {
 		}
 		if (wasmSize !== null) {
 			console.log(`[PASS] ${targetFile} (WASM size: ${wasmSize} bytes)`);
+			// Warnings don't fail the test, but are reported
+			for (const line of currentOutput.split('\n')) {
+				if (line.includes(': warning: ')) console.log(`[WARN] ${targetFile}: ${line}`);
+			}
 			process.exit(0);
 		} else {
 			console.error(`[FAIL] ${targetFile} (Exit code: ${exitCode})`);
@@ -184,10 +188,12 @@ if (targetFile) {
 
 	console.log(`Testing all ${files.length} examples...`);
 
+	let warnings = 0;
 	for (const f of files) {
 		try {
 			const out = execFileSync(process.execPath, [__filename, f], { encoding: 'utf-8' });
 			process.stdout.write(out);
+			warnings += out.split('\n').filter(l => l.startsWith('[WARN] ')).length;
 		} catch (err) {
 			console.error(`Failed on ${f}:`);
 			console.error(err.stdout || err.stderr || err.message);
@@ -196,4 +202,5 @@ if (targetFile) {
 	}
 
 	console.log(`\n🎉 ALL ${files.length} EXAMPLES COMPILED TO WASM SUCCESSFULLY!`);
+	if (warnings) console.log(`⚠️  ${warnings} compiler warning(s), see [WARN] lines above.`);
 }

@@ -60,7 +60,7 @@ const IFRAME_DOC = `<!DOCTYPE html>
 <script src="${RUNTIME_URL}"></script>
 </head>
 <body>
-<div class="canvas-wrapper"><canvas id="canvas" tabindex="0"></canvas></div>
+<div class="canvas-wrapper"><canvas id="canvas" class="emscripten" tabindex="0"></canvas></div>
 <script>
 	var canvas = document.getElementById('canvas');
 	canvas.addEventListener('mousedown', function () { canvas.focus(); });
