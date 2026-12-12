@@ -1,5 +1,3 @@
-import { parseAssetDirectives, fetchAssets } from './assets.js';
-
 export const EXAMPLES_MANIFEST = [
 	// 1. Tutorials (Pure C3, no graphics - simple -> complex)
 	{ id: "hello_world",          category: "Tutorials", name: "Hello World",              file: "examples/tutorials/01_hello_world.c3" },
@@ -38,35 +36,9 @@ const cache = new Map();
 
 export async function fetchExampleCode(fileUrl) {
 	if (cache.has(fileUrl)) return cache.get(fileUrl);
-	const res = await fetch(fileUrl);
+	const res = await fetch(new URL('../' + fileUrl, import.meta.url));
 	if (!res.ok) throw new Error(`Failed to fetch example at ${fileUrl}`);
 	const text = await res.text();
 	cache.set(fileUrl, text);
 	return text;
-}
-
-// Background prefetch for all examples and their @asset dependencies to make switching instant
-export function prefetchAllExamples() {
-	const prefetch = async () => {
-		for (const ex of EXAMPLES_MANIFEST) {
-			try {
-				let code = cache.get(ex.file);
-				if (!code) {
-					code = await fetchExampleCode(ex.file);
-				}
-				if (code) {
-					const assets = parseAssetDirectives(code);
-					if (assets.length > 0) {
-						fetchAssets(assets).catch(() => {});
-					}
-				}
-			} catch (_) {}
-		}
-	};
-
-	if (typeof window !== "undefined" && "requestIdleCallback" in window) {
-		window.requestIdleCallback(prefetch, { timeout: 2000 });
-	} else {
-		setTimeout(prefetch, 500);
-	}
 }

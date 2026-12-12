@@ -1,5 +1,5 @@
 // js/main.js
-import { EXAMPLES_MANIFEST, fetchExampleCode, prefetchAllExamples } from './examples.js';
+import { EXAMPLES_MANIFEST, fetchExampleCode } from './examples.js';
 import { setupMonacoC3, parseCompilerErrors, registerEditorCommands } from './monaco-c3.js';
 import {
 	preloadCompilerAssets,
@@ -569,9 +569,6 @@ require(['vs/editor/editor.main'], async () => {
 		if (shared && shared.type === 'example' && matchedExampleFile) {
 			compileBtn.click();
 		}
-
-		// Background prefetch all examples so dropdown switches are instant
-		prefetchAllExamples();
 	} catch (err) {
 		setStatus("Initialization Failed", "");
 		appendConsole(`\n[Fatal Error] Failed to initialize compiler: ${err.message}\n`);

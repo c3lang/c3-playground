@@ -33,7 +33,7 @@ export function getDocsIframePatchJs() {
 export async function preloadCompilerAssets(onStatusChange) {
 	if (onStatusChange) onStatusChange("Downloading files...", "");
 
-	const wasmPromise = fetch('build/c3c.wasm')
+	const wasmPromise = fetch(new URL('../build/c3c.wasm', import.meta.url))
 		.then(r => {
 			if (!r.ok) throw new Error('Failed to fetch c3c.wasm');
 			return r.arrayBuffer();
@@ -41,19 +41,19 @@ export async function preloadCompilerAssets(onStatusChange) {
 		.then(b => WebAssembly.compile(b))
 		.then(m => { compiledCompilerModule = m; });
 
-	const jsPromise = fetch('build/c3c.js')
+	const jsPromise = fetch(new URL('../build/c3c.js', import.meta.url))
 		.then(r => { if (!r.ok) throw new Error('Failed to fetch c3c.js'); return r.text(); })
 		.then(t => { c3cJsText = t; });
 
-	const dataPromise = fetch('build/c3c.data')
+	const dataPromise = fetch(new URL('../build/c3c.data', import.meta.url))
 		.then(r => { if (!r.ok) throw new Error('Failed to fetch c3c.data'); return r.arrayBuffer(); })
 		.then(b => { c3cDataBuffer = b; });
 
-	const workerPromise = fetch('c3-worker.js')
+	const workerPromise = fetch(new URL('../c3-worker.js', import.meta.url))
 		.then(r => { if (!r.ok) throw new Error('Failed to fetch c3-worker.js'); return r.text(); })
 		.then(t => { c3WorkerJsText = t; });
 
-	const patchPromise = fetch('js/docs-iframe-patch.js')
+	const patchPromise = fetch(new URL('./docs-iframe-patch.js', import.meta.url))
 		.then(r => { if (!r.ok) throw new Error('Failed to fetch js/docs-iframe-patch.js'); return r.text(); })
 		.then(t => { docsIframePatchJs = t; });
 

@@ -323,9 +323,9 @@ content, n3 = re.subn(r'window\.(add|remove)EventListener\(([\x27"])key(down|pre
 assert n3 == 6, f"Failed to redirect GLFW key listeners to canvas: matched {n3}, expected 6"
 
 # 3. Support dead keys, backticks, and character input reliably on keydown (specifically in GLFW)
-kd_pattern = r'onKeydown:\(event\) => \{\s*GLFW\.onKeyChanged\(event\.keyCode, 1\);[\s\S]*?event\.preventDefault\(\);\s*\}\s*\},'
+kd_pattern = r'onKeydown:\(event\) => \{\s*GLFW\.onKeyChanged\(event\.keyCode, (1|GLFW_PRESS)\);[\s\S]*?event\.preventDefault\(\);\s*\}\s*\},'
 kd_replacement = """onKeydown:(event) => {
-        GLFW.onKeyChanged(event.keyCode, 1);
+        GLFW.onKeyChanged(event.keyCode, PRESS_ARG);
 
         var isBrowserControl = (event.ctrlKey || event.metaKey) && ['r', 'w', 't', 'n', 'l', 'v'].indexOf((event.key || '').toLowerCase()) !== -1;
         if (!isBrowserControl && event.key !== 'F5' && event.key !== 'F12') {
@@ -343,7 +343,7 @@ kd_replacement = """onKeydown:(event) => {
       },
   onKeyPress:(event) => {},"""
 
-content, n4 = re.subn(kd_pattern, kd_replacement, content)
+content, n4 = re.subn(kd_pattern, lambda m: kd_replacement.replace('PRESS_ARG', m.group(1)), content)
 assert n4 == 1, f"Failed to patch GLFW.onKeydown: matched {n4}, expected 1"
 
 # 4. Patch _emscripten_hide_mouse to set canvas.style.cursor directly rather than mutating document.styleSheets
@@ -415,24 +415,29 @@ with open(out_path, "w") as f:
 PY_EOF
 
 # 4. Assemble Deployment Directory (dist/)
+#    Everything except index.html goes into dist/<content-hash>/, so a deploy
+#    never mixes files from different builds through the browser HTTP cache.
 echo "Assembling deployment folder inside: ${DIST_DIR}..."
 rm -rf "${DIST_DIR}"
-mkdir -p "${DIST_DIR}/build"
+STAGE_DIR="${DIST_DIR}/_stage"
+mkdir -p "${STAGE_DIR}/build"
 
-cp "${SCRIPT_DIR}/index.html" "${DIST_DIR}/"
-cp "${SCRIPT_DIR}/c3-worker.js" "${DIST_DIR}/"
-cp "${SCRIPT_DIR}/favicon.svg" "${DIST_DIR}/"
-cp "${SCRIPT_DIR}/preview.png" "${DIST_DIR}/"
-cp "${SCRIPT_DIR}/apple-touch-icon.png" "${DIST_DIR}/"
+cp "${SCRIPT_DIR}/c3-worker.js" "${STAGE_DIR}/"
+cp -r "${SCRIPT_DIR}/js" "${STAGE_DIR}/"
+cp -r "${SCRIPT_DIR}/examples" "${STAGE_DIR}/"
+cp "${BUILD_DIR}/c3c.js" "${BUILD_DIR}/c3c.data" "${BUILD_DIR}/c3c.wasm" \
+   "${BUILD_DIR}/emscripten_runtime.js" "${STAGE_DIR}/build/"
 
-# Copy JS modules & C3 examples folders
-cp -r "${SCRIPT_DIR}/js" "${DIST_DIR}/"
-cp -r "${SCRIPT_DIR}/examples" "${DIST_DIR}/"
+BUILD_ID="$(cd "${STAGE_DIR}" && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-12)"
+mv "${STAGE_DIR}" "${DIST_DIR}/${BUILD_ID}"
 
-cp "${BUILD_DIR}/c3c.js" "${DIST_DIR}/build/"
-cp "${BUILD_DIR}/c3c.data" "${DIST_DIR}/build/"
-cp "${BUILD_DIR}/emscripten_runtime.js" "${DIST_DIR}/build/"
-cp "${BUILD_DIR}/c3c.wasm" "${DIST_DIR}/build/"
+sed -e "s|src=\"build/emscripten_runtime.js\"|src=\"${BUILD_ID}/build/emscripten_runtime.js\"|" \
+    -e "s|src=\"js/main.js\"|src=\"${BUILD_ID}/js/main.js\"|" \
+    "${SCRIPT_DIR}/index.html" > "${DIST_DIR}/index.html"
+grep -q "${BUILD_ID}/js/main.js" "${DIST_DIR}/index.html"
+grep -q "${BUILD_ID}/build/emscripten_runtime.js" "${DIST_DIR}/index.html"
+
+cp "${SCRIPT_DIR}/favicon.svg" "${SCRIPT_DIR}/preview.png" "${SCRIPT_DIR}/apple-touch-icon.png" "${DIST_DIR}/"
 
 echo ""
-echo "Build complete."
+echo "Build complete (build id: ${BUILD_ID})."

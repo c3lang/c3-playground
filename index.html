@@ -720,9 +720,19 @@
 		</div>
 	</main>
 
-	<script src="build/emscripten_runtime.js"></script>
+	<script>
+		// A cached index.html can reference a build folder removed by a newer deploy.
+		// Keyed by build folder: at most one reload per folder per tab.
+		function c3StaleReload(src) {
+			var folder = src.replace(/\/(build|js)\/[^\/]*$/, '');
+			if (sessionStorage.getItem('c3StaleReload') === folder) return;
+			sessionStorage.setItem('c3StaleReload', folder);
+			location.reload();
+		}
+	</script>
+	<script src="build/emscripten_runtime.js" onerror="c3StaleReload(this.src)"></script>
 	<script src="https://cdn.jsdelivr.net/npm/monaco-editor@0.56.0/min/vs/loader.js"></script>
-	<script type="module" src="js/main.js"></script>
+	<script type="module" src="js/main.js" onerror="c3StaleReload(this.src)"></script>
 	<!-- Stdlib Docs Modal -->
 	<div id="stdlibDocsModal" role="dialog" aria-modal="true" aria-label="Standard Library Documentation">
 		<div id="stdlibDocsPanel">
