@@ -17,9 +17,6 @@ let docgenTimeout = null;
 let stdlibDocHtml = null; // cached docs.html HTML string, populated once on startup
 let stdlibDocgenStarted = false;
 
-// VFS path -> { start, end } byte range inside c3cDataBuffer, from c3c.js's loadPackage() metadata.
-let c3cDataFiles = null;
-
 export function getDocDbSymbols() {
 	return docDbSymbols;
 }
@@ -41,7 +38,7 @@ export async function preloadCompilerAssets(onStatusChange) {
 
 	const jsPromise = fetch(new URL('../build/c3c.js', import.meta.url))
 		.then(r => { if (!r.ok) throw new Error('Failed to fetch c3c.js'); return r.text(); })
-		.then(t => { c3cJsText = t; c3cDataFiles = parseDataPackageIndex(t); });
+		.then(t => { c3cJsText = t; });
 
 	const dataPromise = fetch(new URL('../build/c3c.data', import.meta.url))
 		.then(r => { if (!r.ok) throw new Error('Failed to fetch c3c.data'); return r.arrayBuffer(); })
@@ -56,16 +53,6 @@ export async function preloadCompilerAssets(onStatusChange) {
 		.then(t => { docsIframePatchJs = t; });
 
 	await Promise.all([wasmPromise, jsPromise, dataPromise, workerPromise, patchPromise]);
-}
-
-// Emscripten's file packager embeds the c3c.data file index in c3c.js as
-// loadPackage({"files": [{"filename", "start", "end"}, ...], ...}).
-function parseDataPackageIndex(jsText) {
-	const m = jsText.match(/loadPackage\((\{"files":.*?\})\);/);
-	if (!m) throw new Error('c3c.js has no loadPackage() file index');
-	const files = new Map();
-	for (const f of JSON.parse(m[1]).files) files.set(f.filename, { start: f.start, end: f.end });
-	return files;
 }
 
 function terminateActiveTask() {
@@ -202,15 +189,36 @@ export function triggerStdlibDocgenHtml() {
 	});
 }
 
-// Read a stdlib source file straight from c3c.data.
+// Read a stdlib source file from a short-lived worker's VFS (c3c.data unpacked).
 export function readStdlibFile(path, callback) {
-	const range = c3cDataFiles.get(path);
-	if (!range) {
-		callback(null, `No such file in c3c.data: ${path}`);
-		return;
+	if (!compilerWorkerBlobUrl) {
+		const blob = new Blob([c3WorkerJsText], { type: 'application/javascript' });
+		compilerWorkerBlobUrl = URL.createObjectURL(blob);
 	}
-	const bytes = new Uint8Array(c3cDataBuffer, range.start, range.end - range.start);
-	callback(new TextDecoder().decode(bytes), null);
+
+	const worker = new Worker(compilerWorkerBlobUrl);
+
+	worker.onerror = (err) => {
+		worker.terminate();
+		callback(null, `Compiler worker crashed: ${err.message || 'unknown error'}`);
+	};
+
+	worker.onmessage = (e) => {
+		const msg = e.data;
+		if (msg.type === 'ready') {
+			worker.postMessage({ type: 'read_file', path });
+		} else if (msg.type === 'file_content') {
+			worker.terminate();
+			callback(msg.content, msg.error);
+		}
+	};
+
+	worker.postMessage({
+		type: 'init_module',
+		wasmModule: compiledCompilerModule,
+		c3cJs: c3cJsText,
+		c3cData: c3cDataBuffer
+	});
 }
 
 // Open the cached stdlib docs modal anchored to the given symbol UID.

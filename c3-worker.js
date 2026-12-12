@@ -314,6 +314,15 @@ self.onmessage = function (e) {
 		return;
 	}
 
+	if (msg.type === 'read_file') {
+		try {
+			postMessage({ type: 'file_content', path: msg.path, content: Module.FS.readFile(msg.path, { encoding: 'utf8' }) });
+		} catch (e) {
+			postMessage({ type: 'file_content', path: msg.path, content: null, error: e.message });
+		}
+		return;
+	}
+
 	if (msg.type !== 'compile') return;
 
 	if (!runtimeReady) {
