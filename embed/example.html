@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>C3 embed example</title>
+<style>
+	body { font-family: system-ui, sans-serif; max-width: 800px; margin: 2em auto; }
+	textarea { width: 100%; height: 12em; font-family: monospace; }
+	pre { background: #eee; padding: 0.5em; min-height: 3em; white-space: pre-wrap; }
+	#canvas { height: 450px; }
+</style>
+</head>
+<body>
+<textarea id="source">import std::io;
+
+fn void main()
+{
+	io::printn("Hello from C3!");
+}</textarea>
+<button id="run">Run</button>
+<button id="stop">Stop</button>
+<pre id="output"></pre>
+<div id="canvas"></div>
+
+<script type="module">
+import { loadC3 } from './js/c3api.js';
+
+const output = document.getElementById('output');
+let controller = null;
+
+document.getElementById('run').onclick = async () => {
+	controller?.abort();
+	controller = new AbortController();
+	output.textContent = 'Loading compiler...';
+	try {
+		const c3 = await loadC3(); // first call downloads the compiler
+		output.textContent = '';
+		const { compile, run } = await c3.run(document.getElementById('source').value, {
+			container: document.getElementById('canvas'),
+			signal: controller.signal,
+			onCompilerOutput: (text) => { output.textContent += text; },
+			onOutput: (text) => { output.textContent += text; },
+		});
+		if (!compile.ok) output.textContent += `\nCompilation failed: ${compile.error}`;
+		else if (run.error) output.textContent += `\nError: ${run.error}`;
+		else output.textContent += `\nExit code ${run.exitCode}`;
+	} catch (err) {
+		if (err.name !== 'AbortError') output.textContent += `\n${err}`;
+	}
+};
+
+document.getElementById('stop').onclick = () => controller?.abort();
+</script>
+</body>
+</html>

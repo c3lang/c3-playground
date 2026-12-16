@@ -3,18 +3,16 @@ import { EXAMPLES_MANIFEST, fetchExampleCode } from './examples.js';
 import { setupMonacoC3, parseCompilerErrors, registerEditorCommands } from './monaco-c3.js';
 import {
 	preloadCompilerAssets,
-	executeCompilerTask,
+	getC3,
+	setCompiling,
 	queryCompilerVersion,
 	queueDocgenUpdate,
-	cancelCompile,
 	triggerStdlibDocgenHtml,
 	readStdlibFile,
 	openStdlibDoc,
 	getDocsIframePatchJs
 } from './compiler.js';
 import { getSharedCode, createShareLink } from './share.js';
-import { parseAssetDirectives, fetchAssets, writeVfsFile } from './assets.js';
-import { createProgramIframe, destroyProgramIframe, focusProgramCanvas } from './program-iframe.js';
 
 // DOM Elements
 const outputEl = document.getElementById("output");
@@ -212,11 +210,17 @@ function stopExecution() {
 	if (currentRun) {
 		currentRun.abort();
 		currentRun = null;
-		cancelCompile();
+		setCompiling(false);
 		if (compilerReady) setStatus("Compiler Ready", "ready");
 	}
 	canvasContainer.style.display = "none";
-	destroyProgramIframe();
+}
+
+function focusProgramCanvas() {
+	const iframe = canvasContainer.querySelector("iframe");
+	if (!iframe || !iframe.contentWindow) return;
+	iframe.focus();
+	iframe.contentWindow.document.getElementById("canvas").focus();
 }
 
 // Extra Flags & Settings Popover
@@ -409,48 +413,42 @@ require(['vs/editor/editor.main'], async () => {
 		const run = currentRun = new AbortController();
 
 		const codeValue = editor.getValue();
-		const assetDirectives = parseAssetDirectives(codeValue);
-		let fetchedAssets = [];
-
-		if (assetDirectives.length > 0) {
-			setStatus("Fetching assets...", "compiling");
-			appendConsole(`[Assets] Found ${assetDirectives.length} asset directive(s)...\n`);
-			try {
-				fetchedAssets = await fetchAssets(assetDirectives, (msg) => {
-					setStatus(msg, "compiling");
-					appendConsole(`[Assets] ${msg}\n`);
-				}, run.signal);
-				appendConsole(`[Assets] All assets loaded successfully.\n`);
-			} catch (assetErr) {
-				if (run.signal.aborted) return;
-				setStatus("Compiler Ready", "ready");
-				appendConsole(`\n[Asset Error] ${assetErr.message}\n`, true);
-				return;
-			}
-		}
-
-		let compileStderrBuffer = [];
-
+		const model = editor.getModel();
 		const effectiveFlags = getEffectiveCompilerFlags(extraFlagsInput.value, getCurrentExample());
 
-		executeCompilerTask("compile", codeValue, async (msg) => {
-			if (msg.type === "stdout") {
-				appendConsole(msg.text);
-			} else if (msg.type === "stderr") {
-				compileStderrBuffer.push(msg.text);
-				appendConsole(msg.text, true);
-			} else if (msg.type === "compiled") {
-				appendConsole(`\n[WASM Linked: ${msg.wasm.byteLength} bytes]\n`);
-				if (run.signal.aborted) return;
-				await runEmscriptenProgram(msg.wasm, fetchedAssets);
-				const markers = parseCompilerErrors(compileStderrBuffer.join('\n'), editor.getModel(), monaco);
-				monaco.editor.setModelMarkers(editor.getModel(), "c3", markers);
-			} else if (msg.type === "failed") {
-				appendConsole(`\n[Compilation Failed]\n${msg.error}\n`);
-				const markers = parseCompilerErrors(compileStderrBuffer.join('\n'), editor.getModel(), monaco);
-				monaco.editor.setModelMarkers(editor.getModel(), "c3", markers);
+		setCompiling(true);
+		try {
+			const { compile, run: result } = await getC3().run(codeValue, {
+				flags: effectiveFlags,
+				container: canvasContainer.querySelector(".canvas-wrapper"),
+				signal: run.signal,
+				onStatus: (text) => {
+					if (text === "Running") return;
+					setStatus(text, "compiling");
+					if (text.startsWith("Downloading asset")) appendConsole(`[Assets] ${text}\n`);
+				},
+				onCompilerOutput: (text, isErr) => appendConsole(text, isErr),
+				onCompiled: (compile) => {
+					setCompiling(false);
+					setStatus("Compiler Ready", "ready");
+					if (compile.ok) appendConsole(`\n[WASM Linked: ${compile.wasmSize} bytes]\n`);
+					else appendConsole(`\n[Compilation Failed]\n${compile.error}\n`);
+					monaco.editor.setModelMarkers(model, "c3", parseCompilerErrors(compile.stderr, model, monaco));
+				},
+				onCanvas: () => { canvasContainer.style.display = "block"; },
+				onOutput: (text, isErr) => appendConsole(text, isErr),
+			});
+			if (result) {
+				if (result.error) appendConsole(`\n[Execution Error] ${result.error}\n`);
+				else appendConsole(`\n[Process finished with exit code ${result.exitCode}]\n`);
 			}
-		}, effectiveFlags, setStatus, fetchedAssets);
+		} catch (err) {
+			if (run.signal.aborted) return;
+			appendConsole(`\n[Error] ${err.message || err}\n`, true);
+		} finally {
+			// A stopped run's state was already reset by stopExecution().
+			if (currentRun === run) stopExecution();
+		}
 	}
 	compileBtn.onclick = runCode;
 
@@ -538,43 +536,6 @@ window.addEventListener('open-stdlib-doc', (e) => {
 	};
 });
 
-
-async function runEmscriptenProgram(wasmBuffer, assets = []) {
-	const iframe = await createProgramIframe(canvasContainer.querySelector(".canvas-wrapper"));
-	if (!iframe) return; // superseded by a newer run or a stop while loading
-	const runtimeFn = iframe.contentWindow.C3EmscriptenRuntime;
-	if (!runtimeFn) {
-		appendConsole("\n[Error] C3EmscriptenRuntime not found.\n");
-		return;
-	}
-
-	try {
-		const instance = await runtimeFn({
-			wasmBinary: wasmBuffer,
-			canvas: iframe.contentWindow.document.getElementById("canvas"),
-			print: (t) => appendConsole(t + "\n"),
-			printErr: (t) => appendConsole(t + "\n", true),
-			onExit: (code) => appendConsole(`\nProgram exited with code: ${code}\n`),
-			noInitialRun: true
-		});
-
-		for (const asset of assets) {
-			writeVfsFile(instance.FS, asset.path, asset.data);
-		}
-
-		const mainFn = instance.wasmExports?.main || instance.wasmExports?.['__main_argc_argv'];
-		if (mainFn) {
-			const ret = mainFn(0, 0);
-			appendConsole(`\n[Process finished with exit code ${ret}]\n`);
-		}
-	} catch (err) {
-		if (err === "unwind" || err?.name === "ExitStatus") {
-			// Normal Emscripten loop unwinding when simulate_infinite_loop is 1
-			return;
-		}
-		appendConsole(`\n[Execution Error] ${err}\n`);
-	}
-}
 
 // Console Line Click Navigation
 outputEl.onclick = (e) => {

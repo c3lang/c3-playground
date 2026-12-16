@@ -1,7 +1,7 @@
 // js/program-iframe.js
 //
 // Hosts each program run in a fresh iframe holding the canvas and the
-// Emscripten runtime. Destroying the iframe releases everything the run created.
+// Emscripten runtime. Removing the iframe releases everything the run created.
 
 const RUNTIME_URL = new URL('../build/emscripten_runtime.js', import.meta.url).href;
 
@@ -51,9 +51,9 @@ const IFRAME_DOC = `<!DOCTYPE html>
 	}
 
 	// Called by the runtime (SetCanvasIdJs patch) when the program opens a window.
+	// c3OnCanvas is set by the parent page.
 	globalThis.c3ShowCanvas = function () {
-		var container = window.frameElement && window.frameElement.closest('#canvasContainer');
-		if (container) container.style.display = 'block';
+		if (globalThis.c3OnCanvas) globalThis.c3OnCanvas();
 		fitCanvas();
 	};
 </script>
@@ -71,30 +71,31 @@ const IFRAME_DOC = `<!DOCTYPE html>
 </body>
 </html>`;
 
-let currentIframe = null;
-
-// Replaces the current program iframe with a new one in `wrapper`.
-// Resolves to the iframe once loaded, or null if it was destroyed meanwhile.
-export function createProgramIframe(wrapper) {
-	destroyProgramIframe();
+// Creates a program iframe in `container`, or hidden in the page body without
+// one. It stays hidden until the program opens a window, which calls `onCanvas`.
+// Resolves to the iframe once loaded.
+export function createProgramIframe(container, onCanvas) {
 	const iframe = document.createElement('iframe');
 	iframe.className = 'program-iframe';
 	iframe.title = 'Program output';
 	// Lets the program go fullscreen.
 	iframe.allow = 'fullscreen';
-	currentIframe = iframe;
+	iframe.style.cssText = 'display:none;width:100%;height:100%;border:0';
 	const loaded = new Promise(resolve => {
-		iframe.onload = () => resolve(currentIframe === iframe ? iframe : null);
+		iframe.onload = () => {
+			iframe.contentWindow.c3OnCanvas = () => {
+				if (container) iframe.style.display = 'block';
+				if (onCanvas) onCanvas();
+			};
+			resolve(iframe);
+		};
 	});
 	iframe.srcdoc = IFRAME_DOC;
-	wrapper.appendChild(iframe);
+	(container || document.body).appendChild(iframe);
 	return loaded;
 }
 
-export function destroyProgramIframe() {
-	const iframe = currentIframe;
-	if (!iframe) return;
-	currentIframe = null;
+export function destroyProgramIframe(iframe) {
 	const contexts = iframe.contentWindow && iframe.contentWindow.__c3AudioContexts;
 	if (contexts) {
 		for (const ctx of contexts) {
@@ -102,10 +103,4 @@ export function destroyProgramIframe() {
 		}
 	}
 	iframe.remove();
-}
-
-export function focusProgramCanvas() {
-	if (!currentIframe || !currentIframe.contentWindow) return;
-	currentIframe.focus();
-	currentIframe.contentWindow.document.getElementById('canvas').focus();
 }

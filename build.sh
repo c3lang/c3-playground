@@ -361,5 +361,15 @@ grep -q "${BUILD_ID}/js/main.js" "${DIST_DIR}/index.html"
 
 cp "${SCRIPT_DIR}/favicon.svg" "${SCRIPT_DIR}/preview.png" "${SCRIPT_DIR}/apple-touch-icon.png" "${DIST_DIR}/"
 
+# 5. Assemble the embed package (build/embed/): c3api.js and what it loads,
+#    with the same relative layout as dist/<build id>/.
+EMBED_DIR="${BUILD_DIR}/embed"
+rm -rf "${EMBED_DIR}"
+mkdir -p "${EMBED_DIR}/js" "${EMBED_DIR}/build"
+cp "${SCRIPT_DIR}/js/c3api.js" "${SCRIPT_DIR}/js/assets.js" "${SCRIPT_DIR}/js/program-iframe.js" "${EMBED_DIR}/js/"
+cp "${SCRIPT_DIR}/c3-worker.js" "${SCRIPT_DIR}/embed/example.html" "${SCRIPT_DIR}/embed/README.md" "${EMBED_DIR}/"
+cp "${BUILD_DIR}/c3c.js" "${BUILD_DIR}/c3c.data" "${BUILD_DIR}/c3c.wasm" \
+   "${BUILD_DIR}/emscripten_runtime.js" "${EMBED_DIR}/build/"
+
 echo ""
 echo "Build complete (build id: ${BUILD_ID})."

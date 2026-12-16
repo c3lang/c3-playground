@@ -45,6 +45,11 @@ jobs:
       - name: Run Integration Tests
         run: node test/test_all_examples.js
 
+      - name: Test Embed Package
+        run: node test/test_embed.mjs
+        env:
+          CHROME: google-chrome
+
       - name: Upload Release Artifact
         uses: actions/upload-artifact@v4
         with:
@@ -56,7 +61,8 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         id: package
         run: |
-          cd dist && zip -r ../c3-playground.zip ./*
+          (cd dist && zip -r ../c3-playground.zip ./*)
+          (cd build/embed && zip -r ../../c3-embed.zip ./*)
           echo "tag=v$(date -u +%Y.%m.%d)-${{ github.run_number }}" >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release
@@ -67,7 +73,9 @@ jobs:
           target_commitish: ${{ github.sha }}
           generate_release_notes: true
           make_latest: true
-          files: c3-playground.zip
+          files: |
+            c3-playground.zip
+            c3-embed.zip
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

@@ -35,3 +35,15 @@ You can download pre-built playground artifacts from CI or Releases and run them
    ```
 4. Open `http://localhost:8000` in your web browser.
 
+
+## Embedding in a Web Page
+
+`c3-embed.zip` from [Releases](https://github.com/c3lang/c3-playground/releases) compiles and runs C3 in any page:
+
+```js
+import { loadC3 } from '/c3/js/c3api.js';
+const c3 = await loadC3();
+const { compile, run } = await c3.run(source);
+```
+
+See [embed/README.md](embed/README.md) for the API.

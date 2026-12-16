@@ -1,14 +1,14 @@
 // js/compiler.js
+//
+// Playground compiler services on top of c3api.js: version, docgen and stdlib
+// files. Background tasks (version, docgen) run one at a time and yield to
+// compiles.
 
-let isAnyCompilerTaskRunning = false;
-let activeWorker = null;
-let activeTaskType = null;
-let compilerWorkerBlobUrl = null;
+import { loadC3 } from './c3api.js';
 
-let compiledCompilerModule = null;
-let c3cJsText = "";
-let c3cDataBuffer = null;
-let c3WorkerJsText = "";
+let c3 = null;
+let compiling = false;
+let stopBackground = null;
 let docsIframePatchJs = "";
 
 let docDbSymbols = [];
@@ -25,127 +25,49 @@ export function getDocsIframePatchJs() {
 	return docsIframePatchJs;
 }
 
+export function getC3() {
+	return c3;
+}
+
 export async function preloadCompilerAssets(onStatusChange) {
 	if (onStatusChange) onStatusChange("Downloading files...", "");
-
-	const wasmPromise = fetch(new URL('../build/c3c.wasm', import.meta.url))
-		.then(r => {
-			if (!r.ok) throw new Error('Failed to fetch c3c.wasm');
-			return r.arrayBuffer();
-		})
-		.then(b => WebAssembly.compile(b))
-		.then(m => { compiledCompilerModule = m; });
-
-	const jsPromise = fetch(new URL('../build/c3c.js', import.meta.url))
-		.then(r => { if (!r.ok) throw new Error('Failed to fetch c3c.js'); return r.text(); })
-		.then(t => { c3cJsText = t; });
-
-	const dataPromise = fetch(new URL('../build/c3c.data', import.meta.url))
-		.then(r => { if (!r.ok) throw new Error('Failed to fetch c3c.data'); return r.arrayBuffer(); })
-		.then(b => { c3cDataBuffer = b; });
-
-	const workerPromise = fetch(new URL('../c3-worker.js', import.meta.url))
-		.then(r => { if (!r.ok) throw new Error('Failed to fetch c3-worker.js'); return r.text(); })
-		.then(t => { c3WorkerJsText = t; });
 
 	const patchPromise = fetch(new URL('./docs-iframe-patch.js', import.meta.url))
 		.then(r => { if (!r.ok) throw new Error('Failed to fetch js/docs-iframe-patch.js'); return r.text(); })
 		.then(t => { docsIframePatchJs = t; });
 
-	await Promise.all([wasmPromise, jsPromise, dataPromise, workerPromise, patchPromise]);
+	[c3] = await Promise.all([loadC3(), patchPromise]);
 }
 
-function terminateActiveTask() {
-	activeWorker.terminate();
-	isAnyCompilerTaskRunning = false;
-	activeWorker = null;
-	activeTaskType = null;
+function cancelBackground() {
+	if (stopBackground) {
+		stopBackground();
+		stopBackground = null;
+	}
 }
 
-// Stop a running compile; its callback receives nothing further.
-export function cancelCompile() {
-	if (activeWorker && activeTaskType === "compile") terminateActiveTask();
+// Marks a compile as running: background tasks stop and none start until it ends.
+export function setCompiling(value) {
+	compiling = value;
+	if (value) cancelBackground();
 }
 
-export function executeCompilerTask(taskType, sourceCode, onMessageCallback, extraFlags = '', setStatusCallback, assets = []) {
-	if (isAnyCompilerTaskRunning) {
-		// Background tasks yield to anything; a new compile replaces a running one.
-		if (activeWorker && (activeTaskType === "docgen" || activeTaskType === "version" || taskType === "compile")) {
-			terminateActiveTask();
-		} else {
-			return;
-		}
-	}
-
-	isAnyCompilerTaskRunning = true;
-	activeTaskType = taskType;
-
-	if (taskType === "compile" && setStatusCallback) {
-		setStatusCallback("Compiling...", "compiling");
-	}
-
-	if (!compilerWorkerBlobUrl) {
-		const blob = new Blob([c3WorkerJsText], { type: 'application/javascript' });
-		compilerWorkerBlobUrl = URL.createObjectURL(blob);
-	}
-
-	const tempWorker = new Worker(compilerWorkerBlobUrl);
-	activeWorker = tempWorker;
-
-	tempWorker.onerror = (err) => {
-		tempWorker.terminate();
-		isAnyCompilerTaskRunning = false;
-		activeWorker = null;
-		activeTaskType = null;
-		if (taskType === "compile" && setStatusCallback) {
-			setStatusCallback("Compiler Ready", "ready");
-		}
-		onMessageCallback({ type: 'failed', error: `Compiler worker crashed: ${err.message || 'unknown error'}` }, tempWorker);
-	};
-
-	tempWorker.onmessage = (e) => {
-		const msg = e.data;
-
-		if (msg.type === "ready") {
-			tempWorker.postMessage({
-				type: taskType,
-				source: sourceCode,
-				extraFlags: extraFlags,
-				assets: assets
-			});
-			return;
-		}
-
-		if (taskType === "compile" && (msg.type === "stdout" || msg.type === "stderr")) {
-			onMessageCallback(msg, tempWorker);
-			return;
-		}
-
-		tempWorker.terminate();
-		isAnyCompilerTaskRunning = false;
-		activeWorker = null;
-		activeTaskType = null;
-
-		if (taskType === "compile" && setStatusCallback) {
-			setStatusCallback("Compiler Ready", "ready");
-		}
-
-		onMessageCallback(msg, tempWorker);
-	};
-
-	tempWorker.postMessage({
-		type: "init_module",
-		wasmModule: compiledCompilerModule,
-		c3cJs: c3cJsText,
-		c3cData: c3cDataBuffer
+// Runs a background task, replacing the running one. Skipped during a compile.
+function runBackground(message, onResult) {
+	if (compiling) return;
+	cancelBackground();
+	const stop = c3.task(message, (msg) => {
+		if (msg.type === 'stdout' || msg.type === 'stderr') return;
+		stop();
+		if (stopBackground === stop) stopBackground = null;
+		onResult(msg);
 	});
+	stopBackground = stop;
 }
 
 export function queryCompilerVersion(onVersionLoaded) {
-	executeCompilerTask("version", "", (msg) => {
-		if (msg.type === "version_info") {
-			if (onVersionLoaded) onVersionLoaded(msg.text.trim());
-		}
+	runBackground({ type: 'version' }, (msg) => {
+		if (msg.type === "version_info" && onVersionLoaded) onVersionLoaded(msg.text.trim());
 	});
 }
 
@@ -154,70 +76,28 @@ export function triggerStdlibDocgenHtml() {
 	if (stdlibDocgenStarted) return;
 	stdlibDocgenStarted = true;
 
-	// Reuse the same blob URL as regular compiler tasks
-	if (!compilerWorkerBlobUrl) {
-		const blob = new Blob([c3WorkerJsText], { type: 'application/javascript' });
-		compilerWorkerBlobUrl = URL.createObjectURL(blob);
-	}
-
-	const worker = new Worker(compilerWorkerBlobUrl);
-
-	worker.onerror = (err) => {
-		console.error('[StdlibWorker] Error:', err);
-		worker.terminate();
-	};
-
-	worker.onmessage = (e) => {
-		const msg = e.data;
-		if (msg.type === 'ready') {
-			worker.postMessage({ type: 'docgen_html', source: '' });
-		} else if (msg.type === 'docgen_html_ready') {
+	const stop = c3.task({ type: 'docgen_html', source: '' }, (msg) => {
+		if (msg.type === 'docgen_html_ready') {
 			stdlibDocHtml = msg.html;
 			console.log(`[Compiler] stdlib docs.html cached (${(stdlibDocHtml.length / 1024).toFixed(0)} KB)`);
-			worker.terminate();
-		} else if (msg.type === 'docgen_html_failed') {
+			stop();
+		} else if (msg.type === 'docgen_html_failed' || msg.type === 'failed') {
 			console.warn('[Compiler] stdlib docgen failed - go-to-def will fall back to website');
-			worker.terminate();
+			stop();
 		}
-	};
-
-	worker.postMessage({
-		type: 'init_module',
-		wasmModule: compiledCompilerModule,
-		c3cJs: c3cJsText,
-		c3cData: c3cDataBuffer
 	});
 }
 
 // Read a stdlib source file from a short-lived worker's VFS (c3c.data unpacked).
 export function readStdlibFile(path, callback) {
-	if (!compilerWorkerBlobUrl) {
-		const blob = new Blob([c3WorkerJsText], { type: 'application/javascript' });
-		compilerWorkerBlobUrl = URL.createObjectURL(blob);
-	}
-
-	const worker = new Worker(compilerWorkerBlobUrl);
-
-	worker.onerror = (err) => {
-		worker.terminate();
-		callback(null, `Compiler worker crashed: ${err.message || 'unknown error'}`);
-	};
-
-	worker.onmessage = (e) => {
-		const msg = e.data;
-		if (msg.type === 'ready') {
-			worker.postMessage({ type: 'read_file', path });
-		} else if (msg.type === 'file_content') {
-			worker.terminate();
+	const stop = c3.task({ type: 'read_file', path }, (msg) => {
+		if (msg.type === 'file_content') {
+			stop();
 			callback(msg.content, msg.error);
+		} else if (msg.type === 'failed') {
+			stop();
+			callback(null, msg.error);
 		}
-	};
-
-	worker.postMessage({
-		type: 'init_module',
-		wasmModule: compiledCompilerModule,
-		c3cJs: c3cJsText,
-		c3cData: c3cDataBuffer
 	});
 }
 
@@ -233,7 +113,7 @@ export function openStdlibDoc(uid) {
 }
 
 export function triggerSilentDocgen(codeValue) {
-	executeCompilerTask("docgen", codeValue, (msg) => {
+	runBackground({ type: "docgen", source: codeValue }, (msg) => {
 		if (msg.type === "doc_db") {
 			// Update symbols only on success, keep last good result on failure
 			docDbSymbols = flattenDocgen(msg.db);
