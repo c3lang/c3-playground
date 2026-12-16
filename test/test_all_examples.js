@@ -135,6 +135,8 @@ if (targetFile) {
 			'-z', '--export=__wasm_call_ctors',
 			'-z', '--export=malloc',
 			'-z', '--export=free',
+			'-z', '--export=__funcs_on_exit',
+			'-z', '--export=__stdio_exit',
 			'-z', '--export=htons',
 			'-z', '--export=ntohs',
 			'-z', '--export=htonl',

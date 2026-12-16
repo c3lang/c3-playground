@@ -168,24 +168,45 @@ class C3 {
 			win.addEventListener('error', (e) => finish(null, String(e.error ?? e.message)));
 			win.addEventListener('unhandledrejection', (e) => finish(null, String(e.reason)));
 
-			win.C3EmscriptenRuntime({
+			// The process exit sequence, on return from main or exit(): atexit handlers
+			// and finalizers, then stdio flush, then the runtime's line buffers.
+			let exiting = false;
+			const exitProcess = (code) => {
+				if (exiting) return;
+				exiting = true;
+				let error = null;
+				try {
+					module.wasmExports.__funcs_on_exit();
+					module.wasmExports.__stdio_exit();
+				} catch (err) {
+					// exit() inside a handler sets the exit code; anything else is an error.
+					if (err?.name === 'ExitStatus') code = err.status;
+					else error = String(err);
+				}
+				module.FS.quit();
+				finish(error ? null : code, error);
+			};
+
+			// The runtime uses this object as its Module.
+			const module = {
 				wasmBinary: wasm,
 				canvas: win.document.getElementById('canvas'),
 				print: (t) => print(t + '\n', false),
 				printErr: (t) => print(t + '\n', true),
-				onExit: (code) => finish(code),
+				onExit: exitProcess,
 				noInitialRun: true,
-			}).then((instance) => {
+			};
+			win.C3EmscriptenRuntime(module).then((instance) => {
 				if (done) return;
 				for (const asset of assets) writeVfsFile(instance.FS, asset.path, asset.data);
 				const main = instance.wasmExports?.main || instance.wasmExports?.['__main_argc_argv'];
 				if (!main) return finish(null, 'Program has no main function');
 				try {
-					finish(main(0, 0));
+					exitProcess(main(0, 0));
 				} catch (err) {
 					// "unwind": main handed control to a main loop; the program keeps running.
-					if (err === 'unwind') return;
-					if (err?.name === 'ExitStatus') return finish(err.status);
+					// ExitStatus: exit() was called; onExit already ran exitProcess.
+					if (err === 'unwind' || err?.name === 'ExitStatus') return;
 					finish(null, String(err));
 				}
 			}, (err) => finish(null, String(err)));

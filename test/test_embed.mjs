@@ -69,6 +69,8 @@ const result = await new Promise((resolve) => {
 				return {
 					hello: await c3.run('import std::io; fn void main() { io::printn("out"); io::eprintn("err"); }'),
 					bad: await c3.run('fn void main() { int x = ; }'),
+					// Exit sequence: finalizers run and unterminated output is flushed.
+					exit: await c3.run('import std::io; fn void f() @finalizer { io::printf("world"); } fn int main() { io::printf("hello, "); return 3; }'),
 				};
 			})()`,
 		},
@@ -79,7 +81,7 @@ ws.close();
 if (result.exceptionDetails) {
 	exit(1, `[FAIL] embed: ${result.exceptionDetails.exception?.description || result.exceptionDetails.text}`);
 }
-const { hello, bad } = result.result.value;
+const { hello, bad, exit: ex } = result.result.value;
 const checks = [
 	['hello compiles', hello.compile.ok],
 	['hello stdout', hello.run?.stdout === 'out\n'],
@@ -87,7 +89,9 @@ const checks = [
 	['hello exit code', hello.run?.exitCode === 0],
 	['syntax error fails', bad.compile.ok === false && bad.run === null],
 	['syntax error reported', bad.compile.stderr.includes('error:')],
+	['finalizer output flushed', ex.run?.stdout === 'hello, world\n'],
+	['exit code from main', ex.run?.exitCode === 3],
 ];
 const failed = checks.filter(([, ok]) => !ok).map(([name]) => name);
-if (failed.length) exit(1, `[FAIL] embed: ${failed.join(', ')}\n${JSON.stringify({ hello, bad }, null, 1)}`);
+if (failed.length) exit(1, `[FAIL] embed: ${failed.join(', ')}\n${JSON.stringify({ hello, bad, exit: ex }, null, 1)}`);
 exit(0, `[PASS] embed: ${checks.length} checks`);

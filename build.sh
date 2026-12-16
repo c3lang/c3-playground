@@ -91,6 +91,8 @@ rm -f "${BUILD_DIR}/emscripten_runtime.wasm"
 #  4. GLFW keydown: dispatch printable characters, keep browser shortcuts.
 #  5. Window sizing: no resize listener, InitWindow(0, 0) and the video mode use
 #     the canvas wrapper size, size callbacks fire on registration.
+#  6. exit() always calls Module.onExit and stops the program, also while the
+#     runtime is kept alive for a main loop.
 python3 - << 'PY_EOF' "${BUILD_DIR}/emscripten_runtime.js"
 import sys
 
@@ -334,6 +336,12 @@ fsc_replacement = """win.framebufferSizeFunc = cbfun;
       return prevcbfun;"""
 content, n10 = re.subn(fsc_pattern, fsc_replacement, content)
 assert n10 == 1, f"Failed to patch setFramebufferSizeCallback: matched {n10}, expected 1"
+
+# 6. exit() always reaches Module.onExit
+exit_pattern = r"if \(!keepRuntimeAlive\(\)\) \{\s*Module\['onExit'\]\?\.\(code\);\s*ABORT = true;\s*\}"
+exit_replacement = "Module['onExit']?.(code);\n      ABORT = true;"
+content, n11 = re.subn(exit_pattern, exit_replacement, content)
+assert n11 == 1, f"Failed to patch _proc_exit: matched {n11}, expected 1"
 
 with open(out_path, "w") as f:
     f.write(content)
